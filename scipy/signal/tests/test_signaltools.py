@@ -4466,6 +4466,29 @@ class TestPartialFractionExpansion:
 @make_xp_test_case(vectorstrength)
 class TestVectorstrength:
 
+    @pytest.mark.parametrize("offset,dtype", [(2**21, "float32"), (2**51, "float64")])
+    def test_large_offset(self, offset, dtype, xp):
+        dtype = getattr(xp, dtype)
+        events = xp.asarray([offset, offset + .5], dtype=dtype)
+        # The half-period separation is representable in the input dtype.
+        assert float(events[1] - events[0]) == .5
+        strength, _ = vectorstrength(events, xp.asarray(1, dtype=dtype))
+        assert math.isclose(float(strength), 0., abs_tol=1e-7)
+
+    def test_integer_timestamp_low_bits(self, xp):
+        events = xp.asarray([2**60, 2**60 + 1], dtype=xp.int64)
+        strength, _ = vectorstrength(events, xp.asarray(2, dtype=xp.int64))
+        assert math.isclose(float(strength), 0., abs_tol=1e-14)
+
+    def test_very_small_period(self, xp):
+        p = 2.**-1024
+        events = xp.asarray([p/4, 5*p/4], dtype=xp.float64)
+        if float(events[0]) == 0.:
+            pytest.skip("backend flushes subnormals to zero")
+        strength, phase = vectorstrength(events, xp.asarray(p, dtype=xp.float64))
+        assert math.isclose(float(strength), 1.)
+        assert math.isclose(float(phase), math.pi/2)
+
     def test_single_1dperiod(self, xp):
         events = xp.asarray([.5])
         period = 5.
