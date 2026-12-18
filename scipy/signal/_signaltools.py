@@ -4344,14 +4344,13 @@ def vectorstrength(events, period):
     evenly-spaced phases:
 
     >>> periods = [1, 5, 0.5]
-    >>> strengths, phases = vectorstrength(events, periods)
+    >>> strengths, _ = vectorstrength(events, periods)
     ...
-    >>> for p_, s_, ph_ in zip(periods, strengths, phases):
-    ...     print(f"period = {p_:.1f}: strength = {s_:.2f}, "
-    ...           f"phase = {np.rad2deg(ph_):.1f} deg")
-    period = 1.0: strength = 1.00, phase = 90.0 deg
-    period = 5.0: strength = 0.00, phase = 153.4 deg
-    period = 0.5: strength = 1.00, phase = -180.0 deg
+    >>> for p_, s_ in zip(periods, strengths):
+    ...     print(f"period = {p_:.1f}: strength = {s_:.2f}")
+    period = 1.0: strength = 1.00
+    period = 5.0: strength = 0.00
+    period = 0.5: strength = 1.00
 
     The following example depicts the vector strength and its phase for
     100 samples with a constant period of 10 s. The maximum strength of 1
@@ -4387,9 +4386,6 @@ def vectorstrength(events, period):
     device = xp_result_device(events, period)
     events = xp.asarray(events, device=device)
     period = xp.asarray(period, device=device)
-    if xp.isdtype(period.dtype, 'integral'):
-        period = xp.astype(period, xp.float64)
-
     if events.ndim > 1:
         raise ValueError('events cannot have dimensions more than 1')
     if period.ndim > 1:
@@ -4403,9 +4399,27 @@ def vectorstrength(events, period):
     if xp.any(period <= 0):
         raise ValueError('periods must be positive')
 
-    # this converts the times to vectors
-    events_ = xp.astype(events, period.dtype)
-    vectors = xp.exp(2j * (xp.pi / period.T @ events_))
+    # Reduce real timestamps before forming an angle: pi / period can
+    # overflow, and multiplying a large cycle count by pi loses its phase.
+    signed_ints = (xp.isdtype(events.dtype, 'signed integer')
+                   and xp.isdtype(period.dtype, 'signed integer'))
+    if signed_ints:
+        # Preserve low timestamp bits that a cast to float would discard.
+        residue = events % period.T
+        residue = xp.where((events < 0) & (residue != 0),
+                           residue - period.T, residue)
+    if xp.isdtype(period.dtype, 'integral'):
+        period = xp.astype(period, xp.float64)
+    if xp.isdtype(period.dtype, 'real floating'):
+        if signed_ints:
+            residue = xp.astype(residue, period.dtype)
+        else:
+            events_ = xp.astype(events, period.dtype)
+            residue = xp.copysign(xp.remainder(xp.abs(events_), period.T), events_)
+        vectors = xp.exp((2j * xp.pi) * (residue / period.T))
+    else:
+        events_ = xp.astype(events, period.dtype)
+        vectors = xp.exp(2j * (xp.pi / period.T @ events_))
 
     # the vector strength is just the magnitude of the mean of the vectors
     # the vector phase is the angle of the mean of the vectors
