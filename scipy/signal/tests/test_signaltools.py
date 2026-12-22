@@ -2506,6 +2506,31 @@ class TestLinearFilterComplexExtended(_TestLinearFilter):
     dtype = np.dtype('G')
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("axis", [0, -1])
+@pytest.mark.parametrize("taps", [(0.5, 0.5), (-0.0, -0.0), (0.3, 0.5)])
+def test_lfilter_short_fir_many_slices(dtype, axis, taps):
+    # gh-17080: filter and final state agree with a convolution on every slice.
+    x = np.arange(3 * 64, dtype=dtype).reshape(3, 64) - 95
+    x[0, 0] = -0.0
+    zi = np.ones((1, 64), dtype=dtype)
+    if axis == -1:
+        x, zi = x.T, zi.T
+    b = np.asarray(taps, dtype=dtype)
+    expected = np.apply_along_axis(lambda y: np.convolve(b, y), axis, x)
+    full = np.moveaxis(expected, axis, -1)
+    full[..., :1] += np.moveaxis(zi, axis, -1)
+    expected_y, expected_zf = np.split(expected, [x.shape[axis]], axis=axis)
+
+    y, zf = lfilter(b, np.ones(1, dtype=dtype), x, axis=axis, zi=zi)
+    assert y.dtype == expected_y.dtype
+    assert zf.dtype == expected_zf.dtype
+    assert y.shape == expected_y.shape
+    assert zf.shape == expected_zf.shape
+    assert y.tobytes() == expected_y.tobytes()
+    assert zf.tobytes() == expected_zf.tobytes()
+
+
 def test_lfilter_bad_object():  # array-like is np-only
     # lfilter: object arrays with non-numeric objects raise TypeError.
     # Regression test for ticket #1452.
