@@ -2139,6 +2139,45 @@ def medfilt2d(input, kernel_size=3):
     return xp.asarray(result_np, device=device)
 
 
+def _lfilter_two_dyadic(b, x, axis):
+    """Try the two-tap real FIR without a separate convolution per slice."""
+    # The ufunc setup only pays off for many short slices.
+    if (type(axis) is not int and not isinstance(axis, np.integer)
+            or b.ndim != 1 or b.size != 2 or x.ndim < 2
+            or not -x.ndim <= axis < x.ndim
+            or not 2 <= x.shape[axis] <= 64
+            or x.size // x.shape[axis] < 32
+            or x.dtype not in (np.dtype(np.float32), np.dtype(np.float64))):
+        return None
+    axis = operator.index(axis)
+
+    # Use exactly representable products only: the nonzero taps must be
+    # signed powers of two whose absolute values sum to at most one.
+    mag = np.abs(b)
+    mant, exp = np.frexp(mag)
+    if not ((mag == 0) | ((mant == 0.5) & (exp <= 1))).all():
+        return None
+    if (mag == 1).any() and np.count_nonzero(mag) != 1:
+        return None
+    if not np.isfinite(x).all():
+        return None
+    nonzero = mag[mag != 0]
+    if nonzero.size and nonzero.min() < 1:
+        lim = np.finfo(x.dtype).tiny / nonzero.min()
+        if ((x != 0) & (x > -lim) & (x < lim)).any():
+            return None
+
+    y = np.moveaxis(x, axis, -1)
+    out = np.empty(y.shape[:-1] + (y.shape[-1] + 1,), dtype=x.dtype)
+    np.multiply(y[..., 0], b[0], out=out[..., 0])
+    np.multiply(y[..., -1], b[1], out=out[..., -1])
+    np.multiply(y[..., 1:], b[0], out=out[..., 1:-1])
+    out[..., 1:-1] += b[1] * y[..., :-1]
+    # NumPy's short real convolution starts its sum at positive zero.
+    out += 0.0
+    return np.moveaxis(out, -1, axis)
+
+
 def lfilter(b, a, x, axis=-1, zi=None):
     """
     Filter data along one-dimension with an IIR or FIR filter.
@@ -2332,7 +2371,9 @@ def lfilter(b, a, x, axis=-1, zi=None):
         b /= a[0]
         x = np.asarray(x, dtype=dtype)
 
-        out_full = np.apply_along_axis(lambda y: np.convolve(b, y), axis, x)
+        out_full = _lfilter_two_dyadic(b, x, axis)
+        if out_full is None:
+            out_full = np.apply_along_axis(lambda y: np.convolve(b, y), axis, x)
         ind = out_full.ndim * [slice(None)]
         if zi is not None:
             ind[axis] = slice(zi.shape[axis])
